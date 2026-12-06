@@ -1,11 +1,12 @@
 name: upstream-sync
 
-# 跟随 OpenMinis/OpenMinis 上游：定时检查，追上即 merge-upstream。
+# 跟随 OpenMinis/OpenMinis 上游：每天检查一次，追上即 merge-upstream。
 # 上游停更 / 删库时本工作流只会空转或报错，不会破坏 fork。
+# 时间 02:30 UTC = 10:30 北京；GitHub 的 schedule 高峰期会延迟，避开整点。
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "30 2 * * *"
   workflow_dispatch:
   repository_dispatch:
     types: [upstream-sync]
