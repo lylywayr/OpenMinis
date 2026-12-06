@@ -1,0 +1,81 @@
+name: upstream-sync
+
+# 跟随 OpenMinis/OpenMinis 上游：定时检查，追上即 merge-upstream。
+# 上游停更 / 删库时本工作流只会空转或报错，不会破坏 fork。
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [upstream-sync]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Merge upstream into fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          log() { echo "[$(date -u +%FT%TZ)] $*"; }
+
+          BR=$(gh api "repos/$REPO" --jq '.default_branch')
+          UP=$(gh api "repos/$REPO" --jq '.parent.full_name // empty')
+          if [ -z "$UP" ]; then
+            echo "::error::fork 关系不存在（仓库已脱离 fork 网络）"
+            exit 1
+          fi
+
+          UPSHA=$(gh api "repos/$UP/commits/$BR" --jq '.sha')
+          MYSHA=$(gh api "repos/$REPO/commits/$BR" --jq '.sha')
+          log "upstream=$UP@$UPSHA"
+          log "fork=$REPO@$MYSHA"
+
+          if [ "$UPSHA" = "$MYSHA" ]; then
+            log "identical — 已是最新，无需动作"
+            { echo "### upstream-sync"; echo "- 状态：已是最新"; echo "- upstream: \`$UPSHA\`"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          STATUS=$(gh api "repos/$REPO/compare/$UPSHA...$MYSHA" --jq '.status')
+          log "compare($UPSHA...$MYSHA) = $STATUS"
+          case "$STATUS" in
+            ahead|identical)
+              log "本地已包含上游全部提交，跳过"
+              { echo "### upstream-sync"; echo "- 状态：已包含上游全部提交"; echo "- upstream: \`$UPSHA\`"; echo "- fork: \`$MYSHA\`"; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
+
+          log "触发 merge-upstream (branch=$BR)"
+          gh api -X POST "repos/$REPO/merge-upstream" -f branch="$BR" > /tmp/merge.json || {
+            echo "::error::merge-upstream 失败（可能是冲突，需要人工介入）"
+            cat /tmp/merge.json || true
+            exit 1
+          }
+          cat /tmp/merge.json
+
+          NEWSHA=$(gh api "repos/$REPO/commits/$BR" --jq '.sha')
+          AFTER=$(gh api "repos/$REPO/compare/$UPSHA...$NEWSHA" --jq '.status')
+          log "after=$NEWSHA status=$AFTER"
+          case "$AFTER" in
+            ahead|identical) ;;
+            *)
+              echo "::error::同步后仍未追上上游"
+              exit 1
+              ;;
+          esac
+
+          MSG=$(python3 -c "import json;d=json.load(open('/tmp/merge.json'));print(d.get('message',''))" 2>/dev/null || echo "")
+          { echo "### upstream-sync"; echo "- 状态：已同步"; echo "- 上游: \`$UPSHA\`"; echo "- 新 head: \`$NEWSHA\`"; echo "- 结果: $MSG"; } >> "$GITHUB_STEP_SUMMARY"
